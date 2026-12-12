@@ -1,6 +1,6 @@
 # Breathless
 
-**Current version: v0.4.2** (pre-release; builds stay on v0.x and v1.0 is reserved for the official release).
+**Current version: v0.5.0 (Unity port)** (pre-release; builds stay on v0.x and v1.0 is reserved for the official release).
 
 First-person survival game (Subnautica-style view, Oxygen Not Included-style systems). Oxygen management is the core. A new game starts at a crashed escape pod with the objective FIND SHELTER, and the objective chain ends at BREATHING ROOM.
 
@@ -43,3 +43,16 @@ Older builds were labelled "prototype X.Y" or "vX.Y". Read them as **v0.X.Y**: p
 
 ### v0.4.2 — cutscenes
 Four skippable in-engine cutscenes (pod crash + wake-up, first collar, first ARK-03 feed, BREATHING ROOM ending). Once per save, [Space]/[Esc] to skip, Settings → Cutscenes to turn off; auto-skipped in selftest/playthrough. See DESIGN.md › v0.4.2.
+
+## v0.5.0 (Unity Port)
+The game now also exists as a native Unity 6 LTS project in `unity/` (URP, classic Input Manager), built for smooth desktop frame rates. The browser build (`index.html`) stays as the v0.4.2 reference.
+- **Open it:** see `unity/HOW_TO_OPEN_IN_UNITY.md`. Open `Assets/Scenes/MainScene.unity` and press Play. **Breathless > Build Windows x64 (.exe)** makes a standalone build.
+- **Scene:** one `BreathlessBootstrap` object builds everything at runtime: procedural PBR textures (albedo, normal, metallic/smoothness), fog, sun plus point and spot lights, emissive strips, cyan/red holograms, and URP Bloom, ACES tonemapping, vignette and colour grading. There are no external texture or audio files.
+- **Systems ported:** crash pod start and FIND SHELTER, the two-door airlock interlock, zone air (O2/CO2/CH4) with breathing, the plant and filters, rich-air fire and the regulator, and pipes with the 20/30/75 % overload bands. Also ported: the sump with the hose reel and reservoirs; generator, landfill wellheads T1–T3, flare, turbine and the 7-pylon ARK-03 feed; and scan-to-unlock building with T1–T5 add-ons, the 4-job bench queue and labour scrap. Then feral survivors with cages, collars, docks and zone-graph pathing that refuses trips without enough air; cave-ins, shoring and the ARK-01 hull breach; the 10-step objective chain and BREATHING ROOM; 4 skippable cutscenes; procedural audio buses; the OnGUI HUD and settings; and JSON save with export and import.
+- **Judgement calls:**
+  - The workbench T5 add-on is the lathe, as in the built game; the "automated gantry" from the port brief is not used.
+  - Digging is on the left mouse button in Unity (it was hold-[V] in the browser build).
+  - Some browser-build depth is simplified in this first port: no conveyors, drill, refinery, LUCID torso or control room, and liquids pool as one level per dig rather than cell by cell. These are queued for the next v0.5.x passes.
+  - Saves are a new JSON format, so browser saves do not carry over. Rows missing from a save load as stable, and saves without stability data grandfather existing spans.
+- **Verification:** every script was compiled with the .NET 8 SDK against the UnityEngine 2021.3 reference assemblies plus URP and UnityEditor stubs, with warnings treated as errors: 0 errors and 0 warnings for both the runtime-only and the editor builds. Scene and meta GUIDs are cross-checked. It has not yet been opened in a real Unity editor (there is none on the build box).
+
