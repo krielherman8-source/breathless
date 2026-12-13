@@ -23,6 +23,9 @@ This folder is a complete Unity project. Every texture, sound and mesh is genera
 1. Click **Breathless > Build Windows x64 (.exe)**.
 2. When it finishes, a folder opens: `Builds/Windows/Breathless.exe`. Copy that whole `Windows` folder anywhere and double-click **Breathless.exe**.
 
+## Frame rate
+A small FPS / frame-time counter shows in the top-right corner (press **F3** or Settings > Show FPS to hide it). If the game feels slow, tell us the number it shows.
+
 ## Graphics
 Settings (Esc) has **High / Ultra / Ultra+**. High is the baseline; Ultra and Ultra+ only raise render scale, shadow distance and anti-aliasing.
 

@@ -30,9 +30,10 @@ namespace Breathless
     /// </summary>
     public class AtmosphereSystem : MonoBehaviour, ISaveable
     {
-        readonly Dictionary<ZoneId, AirZone> zones = new Dictionary<ZoneId, AirZone>();
-        public readonly List<KeyValuePair<ZoneId, ZoneId>> ExtraLinks = new List<KeyValuePair<ZoneId, ZoneId>>();
-        public readonly Dictionary<string, float> LinkConductance = new Dictionary<string, float>();
+        readonly AirZone[] zones = new AirZone[7];
+        struct Link { public ZoneId a, b; public float k; }
+        readonly List<Link> links = new List<Link>();   // breaches and other holes (no string keys, no per-tick allocations)
+        float acc;
         public float PlantWater = 40f;      // litres in the base tank
         public float PlantHealth = 1f;
         public int Planters;
@@ -80,18 +81,18 @@ namespace Breathless
         {
             var z = new AirZone { Id = id, Volume = vol };
             z.SetPct(o2, co2);
-            zones[id] = z;
+            zones[(int)id] = z;
             return z;
         }
 
-        public AirZone Get(ZoneId id) { return zones[id]; }
+        public AirZone Get(ZoneId id) { return zones[(int)id]; }
 
-        public bool Breathable(ZoneId id) { return zones[id].Breathable; }
+        public bool Breathable(ZoneId id) { return zones[(int)id].Breathable; }
 
         /// <summary>Consume O2 and exhale CO2 in a zone. Returns false if the air there is not breathable.</summary>
         public bool Breathe(ZoneId id, float o2PerSecond, float dt)
         {
-            var z = zones[id];
+            var z = zones[(int)id];
             bool ok = z.Breathable;
             if (!z.Infinite && ok)
             {
@@ -103,35 +104,31 @@ namespace Breathless
 
         public void AddGas(ZoneId id, float o2, float co2, float ch4 = 0f)
         {
-            var z = zones[id];
+            var z = zones[(int)id];
             if (z.Infinite) return;
             z.O2 = Mathf.Max(0f, z.O2 + o2); z.CO2 = Mathf.Max(0f, z.CO2 + co2); z.CH4 = Mathf.Max(0f, z.CH4 + ch4);
         }
 
         public void PressuriseFrom(ZoneId chamber, ZoneId source)
         {
-            var c = zones[chamber]; var s = zones[source];
+            var c = zones[(int)chamber]; var s = zones[(int)source];
             float o2 = s.O2Pct / 100f * c.Volume, co2 = s.CO2Pct / 100f * c.Volume;
             s.O2 -= Mathf.Max(0f, o2 - c.O2); s.CO2 -= Mathf.Max(0f, co2 - c.CO2);
             c.O2 = o2; c.CO2 = co2;
         }
 
-        public void VentToSurface(ZoneId chamber) { zones[chamber].SetPct(GameConfig.SurfaceO2, GameConfig.SurfaceCO2); zones[chamber].CH4 = 0; }
-
-        static string Key(ZoneId a, ZoneId b) { return a < b ? a + "-" + b : b + "-" + a; }
+        public void VentToSurface(ZoneId chamber) { zones[(int)chamber].SetPct(GameConfig.SurfaceO2, GameConfig.SurfaceCO2); zones[(int)chamber].CH4 = 0; }
 
         /// <summary>Breaches and other non-door holes register here (conductance per second).</summary>
         public void SetLink(ZoneId a, ZoneId b, float k)
         {
-            string key = Key(a, b);
-            if (k <= 0f) LinkConductance.Remove(key); else LinkConductance[key] = k;
-            ExtraLinks.RemoveAll(p => Key(p.Key, p.Value) == key);
-            if (k > 0f) ExtraLinks.Add(new KeyValuePair<ZoneId, ZoneId>(a, b));
+            links.RemoveAll(l => (l.a == a && l.b == b) || (l.a == b && l.b == a));
+            if (k > 0f) links.Add(new Link { a = a, b = b, k = k });
         }
 
         void Equalise(ZoneId a, ZoneId b, float k, float dt)
         {
-            var A = zones[a]; var B = zones[b];
+            var A = zones[(int)a]; var B = zones[(int)b];
             float f = Mathf.Clamp01(k * dt);
             EqualiseGas(A, B, f, 0); EqualiseGas(A, B, f, 1); EqualiseGas(A, B, f, 2);
         }
@@ -148,34 +145,41 @@ namespace Breathless
         void Update()
         {
             if (!Game.SimRunning) return;
-            float dt = Time.deltaTime;
+            acc += Time.deltaTime;                       // gas flow does not need 144 Hz: step it at 10 Hz
+            if (acc < GameConfig.LogicStep) return;
+            float dt = acc; acc = 0f;
+            Step(dt);
+        }
+
+        void Step(float dt)
+        {
             var w = Game.World;
             // doors and hatches
             Equalise(ZoneId.Bunker, ZoneId.Airlock, GameConfig.DoorConductance * w.Airlock.Inner.Openness, dt);
             Equalise(ZoneId.Airlock, ZoneId.Surface, GameConfig.DoorConductance * w.Airlock.Outer.Openness, dt);
             foreach (var kv in w.Hatches) Equalise(kv.Value.A, kv.Value.B, GameConfig.DoorConductance * kv.Value.Openness, dt);
-            foreach (var l in ExtraLinks) Equalise(l.Key, l.Value, LinkConductance[Key(l.Key, l.Value)], dt);
+            for (int i = 0; i < links.Count; i++) Equalise(links[i].a, links[i].b, links[i].k, dt);
             // the mine volume grows as you dig
-            zones[ZoneId.Mine].Resize(GameConfig.MineBaseVolume + GameConfig.MineVolumePerCell * Game.Dig.DugCellCount);
+            zones[(int)ZoneId.Mine].Resize(GameConfig.MineBaseVolume + GameConfig.MineVolumePerCell * Game.Dig.DugCellCount);
             // plant + planters
             PlantWater = Mathf.Max(0f, PlantWater - GameConfig.PlantWaterUse * dt);
             PlantHealth = Mathf.Clamp01(PlantHealth + (PlantWater > 0.5f ? 0.002f : -0.004f) * dt);
             float plantOut = GameConfig.PlantO2 * Mathf.Clamp01(PlantHealth * 1.4f - 0.2f) + GameConfig.PlanterO2 * Planters * (PlantWater > 0.5f ? 1f : 0.3f);
-            var bunker = zones[ZoneId.Bunker];
+            var bunker = zones[(int)ZoneId.Bunker];
             float absorbed = Mathf.Min(bunker.CO2, plantOut * dt);
             bunker.CO2 -= absorbed; bunker.O2 += plantOut * dt;
             // passive leakage: old seals let the bunker and ARK air creep toward the surface (slow)
             Equalise(ZoneId.Bunker, ZoneId.Surface, 0.00012f, dt);
             Equalise(ZoneId.Ark02, ZoneId.Surface, 0.00008f, dt);
             // modest ARK-03 life support
-            zones[ZoneId.Ark03].O2 += 0.2f * dt;
+            zones[(int)ZoneId.Ark03].O2 += 0.2f * dt;
             UpdateRegulatorAndFire(dt);
             QuietWarnings(dt);
         }
 
         void UpdateRegulatorAndFire(float dt)
         {
-            var b = zones[ZoneId.Bunker];
+            var b = zones[(int)ZoneId.Bunker];
             float sp = GameConfig.RegulatorSetpoints[Mathf.Clamp(RegulatorSetpoint, 0, 2)];
             if (Regulators > 0 && b.O2Pct > sp) b.O2 -= Mathf.Min(b.O2 - sp / 100f * b.Volume, 2.5f * Regulators * dt);
             if (b.O2Pct > GameConfig.RichO2LineAt && Game.State.Once("richair")) Game.Log("LUCID: The air tastes sharp. Metallic. That's a lot of oxygen.", true);
@@ -212,7 +216,7 @@ namespace Breathless
             noteTimer -= dt;
             if (noteTimer > 0f) return;
             noteTimer = 20f;
-            var b = zones[ZoneId.Bunker];
+            var b = zones[(int)ZoneId.Bunker];
             if (b.CO2Pct > GameConfig.StaleCO2Note && Game.State.Once("co2stale")) Game.Log("Monitor: CO2 " + b.CO2Pct.ToString("0.0") + "% and climbing.");
             if (b.CO2Pct > GameConfig.HeadacheCO2 && Game.State.Once("co2head")) Game.Log("LUCID: You're breathing faster. That's the CO2, not you.", true);
             if (b.O2Pct < 18f && Game.State.Once("o2low")) Game.Log("Monitor: base O2 under 18%.");
@@ -222,13 +226,13 @@ namespace Breathless
 
         public void WriteSave(SaveData d)
         {
-            foreach (var z in zones.Values) if (!z.Infinite) d.zones.Add(new ZoneSave { id = (int)z.Id, o2 = z.O2Pct, co2 = z.CO2Pct, ch4 = z.CH4Pct });
+            foreach (var z in zones) if (z != null && !z.Infinite) d.zones.Add(new ZoneSave { id = (int)z.Id, o2 = z.O2Pct, co2 = z.CO2Pct, ch4 = z.CH4Pct });
             d.plantWater = PlantWater; d.plantHealth = PlantHealth; d.fireLevel = FireLevel; d.fireRamp = FireRamp;
         }
 
         public void ReadSave(SaveData d)
         {
-            foreach (var s in d.zones) { AirZone z; if (zones.TryGetValue((ZoneId)s.id, out z)) { z.SetPct(s.o2, s.co2); z.CH4 = s.ch4 / 100f * z.Volume; } }
+            foreach (var s in d.zones) { if (s.id < 0 || s.id >= zones.Length || zones[s.id] == null) continue; var z = zones[s.id]; z.SetPct(s.o2, s.co2); z.CH4 = s.ch4 / 100f * z.Volume; }
             PlantWater = d.plantWater; PlantHealth = d.plantHealth; FireLevel = d.fireLevel; FireRamp = d.fireRamp;
             if (FireLevel > 0f) FirePos = Game.World.GeneratorPos + new Vector3(-1f, 0.4f, 1f);
         }

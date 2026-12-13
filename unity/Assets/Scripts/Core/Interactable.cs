@@ -58,7 +58,7 @@ namespace Breathless
 
         void Update()
         {
-            if (Target == null) return;
+            if (Target == null || !Target.enabled) return;
             float n = Mathf.PerlinNoise(seed, Time.time * Speed);
             Target.intensity = BaseIntensity * (1f - Amount + n * Amount * 2f);
         }

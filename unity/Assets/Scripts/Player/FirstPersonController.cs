@@ -25,6 +25,7 @@ namespace Breathless
         float stuckTimer, goodTimer, holdTime, bob, lungeCooldown;
         int holdKind; // 0 none, 1 E, 2 G, 3 F
         Interactable holdTarget;
+        Collider aimCol; Interactable aimInteractable; int aimFrame;
 
         public Camera Init(Vector3 spawn, float yaw)
         {
@@ -65,9 +66,11 @@ namespace Breathless
         {
             Zone = Game.World.ZoneAt(transform.position + Vector3.up * 1f);
             bool playing = Game.SimRunning;
-            Cursor.lockState = playing && !Game.Hud.CursorNeeded ? CursorLockMode.Locked : CursorLockMode.None;
-            Cursor.visible = !playing || Game.Hud.CursorNeeded;
-            if (!playing || Game.Hud.CursorNeeded) { HoldProgress = 0; return; }
+            bool freeCursor = !playing || Game.Hud.CursorNeeded;
+            var wantLock = freeCursor ? CursorLockMode.None : CursorLockMode.Locked;
+            if (Cursor.lockState != wantLock) Cursor.lockState = wantLock;
+            if (Cursor.visible != freeCursor) Cursor.visible = freeCursor;
+            if (freeCursor) { HoldProgress = 0; return; }
             Look();
             Move();
             Interact();
@@ -113,8 +116,15 @@ namespace Breathless
 
         void Interact()
         {
-            HasAimHit = Physics.Raycast(Cam.transform.position, Cam.transform.forward, out AimHit, 4f, ~0, QueryTriggerInteraction.Ignore);
-            Aimed = HasAimHit ? Interactable.Find(AimHit.collider) : null;
+            // the aim ray is cheap, but it does not need to run every frame unless something is using it right now
+            aimFrame++;
+            if (Game.Building.BuildMode || Input.GetMouseButton(0) || (aimFrame & 1) == 0)
+            {
+                HasAimHit = Physics.Raycast(Cam.transform.position, Cam.transform.forward, out AimHit, 4f, ~0, QueryTriggerInteraction.Ignore);
+                Collider col = HasAimHit ? AimHit.collider : null;
+                if (col != aimCol) { aimCol = col; aimInteractable = Interactable.Find(col); }
+                Aimed = aimInteractable;
+            }
             if (Game.Building.BuildMode) { HoldProgress = 0; return; }
 
             int kind = 0; Interactable target = Aimed; float need = 0f;

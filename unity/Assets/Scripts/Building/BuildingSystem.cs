@@ -64,7 +64,13 @@ namespace Breathless
         public float LabourRate;     // scrap per second from crew
         public int Labourers;
         GameObject ghost;
-        string ghostKey = "";
+        int ghostKey = -1;
+        Renderer[] ghostRenderers;
+        int ghostShown = -1;
+        float logicAcc;
+        readonly string[] needStr = new string[256];
+        readonly string[] lockedStr = new string[6];
+        readonly string[] placeStr = new string[7];
         float labourAcc;
         readonly Dictionary<int, int> cacheStrips = new Dictionary<int, int>();
 
@@ -225,6 +231,7 @@ namespace Breathless
             var b = go.AddComponent<BuiltObject>();
             b.Id = id; b.Uid = uid ?? Game.NewUid();
             bp.Model(b);
+            foreach (var rr in go.GetComponentsInChildren<Renderer>()) rr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;   // machines keep full shadows
             var col = go.GetComponentInChildren<Collider>();
             var it = (col != null ? col.gameObject : go).AddComponent<Interactable>();
             it.Prompt = bp.Name + " T" + tier;
@@ -314,7 +321,18 @@ namespace Breathless
         void Update()
         {
             if (!Game.SimRunning) return;
-            float dt = Time.deltaTime;
+            logicAcc += Time.deltaTime;                  // labour and the craft queue: 10 Hz
+            if (logicAcc >= GameConfig.LogicStep) { Tick(logicAcc); logicAcc = 0f; }
+            UpdateBuildMode();
+        }
+
+        string NeedStr(int c) { if (c < 0 || c >= needStr.Length) return "Need " + c + " scrap"; return needStr[c] ?? (needStr[c] = "Need " + c + " scrap"); }
+        string LockedStr(int t) { return lockedStr[t] ?? (lockedStr[t] = "T" + t + " locked"); }
+        string PlaceStr(ZoneId z) { int i = (int)z; return placeStr[i] ?? (placeStr[i] = "Can't place in " + GameConfig.ZoneName(z)); }
+        static bool ZoneAllowed(Blueprint bp, ZoneId z) { if (bp.Zones == null) return true; for (int i = 0; i < bp.Zones.Length; i++) if (bp.Zones[i] == z) return true; return false; }
+
+        void Tick(float dt)
+        {
             Labourers = Mathf.Min(Game.Crew.LabourersAt(ZoneId.Bunker), GameConfig.MaxLabourWorkers);
             int n = Labourers;
             LabourRate = n == 0 ? 0f : n / GameConfig.LabourSecondsPerScrap * (1f + GameConfig.LabourTierBonus * (Bench.Tier - 1)) * (1f + GameConfig.LabourExtraWorkerBonus * (n - 1)) * Game.Crew.LabourMul;
@@ -333,14 +351,13 @@ namespace Breathless
                     if (j.Progress >= 1f) { j.R.Give(); Queue.RemoveAt(0); Game.Log("Bench: " + j.R.Name + " ready."); Game.Audio.Play("chime", 0.4f); }
                 }
             }
-            UpdateBuildMode();
         }
 
         // ---------------- build mode + holograms ----------------
         void UpdateBuildMode()
         {
             if (Input.GetKeyDown(KeyCode.B) && !Game.Hud.CursorNeeded) BuildMode = !BuildMode;
-            if (!BuildMode || Placeables.Count == 0) { if (ghost != null) { Destroy(ghost); ghost = null; ghostKey = ""; } return; }
+            if (!BuildMode || Placeables.Count == 0) { if (ghost != null) { Destroy(ghost); ghost = null; ghostKey = -1; } return; }
             float wheel = Input.GetAxis("Mouse ScrollWheel");
             if (wheel > 0.01f) Selected = (Selected + Placeables.Count - 1) % Placeables.Count;
             if (wheel < -0.01f) Selected = (Selected + 1) % Placeables.Count;
@@ -348,8 +365,8 @@ namespace Breathless
             if (Input.GetKeyDown(KeyCode.R)) Rotation = (Rotation + 90f) % 360f;
             var bp = Placeables[Selected];
             SelectedTier = Mathf.Clamp(SelectedTier, 1, bp.MaxTier);
-            string key = bp.Id + SelectedTier;
-            if (key != ghostKey)
+            int key = Selected * 8 + SelectedTier;
+            if (key != ghostKey || ghost == null)
             {
                 if (ghost != null) Destroy(ghost);
                 var tmp = new GameObject("Ghost");
@@ -357,6 +374,8 @@ namespace Breathless
                 foreach (var c in tmp.GetComponentsInChildren<Collider>()) Destroy(c);
                 tmp.AddComponent<HologramFx>();
                 ghost = tmp; ghostKey = key;
+                ghostRenderers = tmp.GetComponentsInChildren<Renderer>(); ghostShown = -1;
+                foreach (var gr in ghostRenderers) gr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;   // holograms never cast shadows
             }
             var p = Game.Player;
             bool hit = p.HasAimHit && p.AimHit.normal.y > 0.7f && p.AimHit.distance < 6f;
@@ -368,15 +387,20 @@ namespace Breathless
             int cost = CostUpTo(bp, SelectedTier);
             GhostReason = "";
             if (unlocked == 0) GhostReason = "Not scanned";
-            else if (SelectedTier > unlocked) GhostReason = "T" + SelectedTier + " locked";
+            else if (SelectedTier > unlocked) GhostReason = LockedStr(SelectedTier);
             else if (!hit) GhostReason = "Aim at a floor";
-            else if (bp.Zones != null && Array.IndexOf(bp.Zones, zone) < 0) GhostReason = "Can't place in " + GameConfig.ZoneName(zone);
+            else if (!ZoneAllowed(bp, zone)) GhostReason = PlaceStr(zone);
             else if (bp.Id == "wellhead" && NearestSocket(pos) > 2.5f) GhostReason = "Place on a landfill vent";
-            else if (Game.State.scrap < cost) GhostReason = "Need " + cost + " scrap";
+            else if (Game.State.scrap < cost) GhostReason = NeedStr(cost);
             else if (Physics.CheckBox(pos + Vector3.up * 1.1f, new Vector3(0.45f, 0.9f, 0.45f), Quaternion.identity, ~0, QueryTriggerInteraction.Ignore)) GhostReason = "Blocked";
             GhostValid = GhostReason == "";
-            var mat = ProceduralMaterials.Holo(GhostValid);
-            foreach (var r in ghost.GetComponentsInChildren<Renderer>()) r.sharedMaterial = mat;
+            int shown = GhostValid ? 1 : 0;
+            if (shown != ghostShown)
+            {
+                ghostShown = shown;
+                var mat = ProceduralMaterials.Holo(GhostValid);
+                for (int gi = 0; gi < ghostRenderers.Length; gi++) ghostRenderers[gi].sharedMaterial = mat;
+            }
             if (GhostValid && Input.GetMouseButtonDown(0) && Game.Spend(cost))
             {
                 Spawn(bp.Id, SelectedTier, pos, Rotation);

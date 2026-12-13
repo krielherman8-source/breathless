@@ -825,3 +825,38 @@ The game now also exists as a native Unity 6 LTS project in `unity/` (URP, class
   - Saves are a new JSON format, so browser saves do not carry over. Rows missing from a save load as stable, and saves without stability data grandfather existing spans.
 - **Verification:** every script was compiled with the .NET 8 SDK against the UnityEngine 2021.3 reference assemblies plus URP and UnityEditor stubs, with warnings treated as errors: 0 errors and 0 warnings for both the runtime-only and the editor builds. Scene and meta GUIDs are cross-checked. It has not yet been opened in a real Unity editor (there is none on the build box).
 
+
+## v0.5.1 (Unity Optimization Pass)
+Performance only: nothing you see, hear or play changed. Graphics stay AAA, with the same textures, lights, fog, shadows and post-processing, and the High / Ultra / Ultra+ presets are unchanged. Numbers below are expectations from the code changes, not measurements: there is no Unity editor on the build box, so Granite's new FPS counter is the real test.
+- **Draw calls:**
+  - All motionless world meshes (bunker, airlock shell, ARK hulls, bluff, lane posts, boulders, landfill props) are combined with `StaticBatchingUtility.Combine`, grouped by material. Doors, hatches, the pod, the strobe lens, diggable cells, crew and machines stay separate. Colliders are untouched.
+  - Every procedural material has GPU instancing on, and the SRP Batcher is forced on.
+  - The 58k-vertex terrain is now 36 chunks (40x40 quads) with seamless analytic normals and tangents, so off-screen chunks are culled. It is built once and never rebuilt.
+  - Expected: hundreds of separate world draws become a few dozen batches.
+- **Shadows:** tiny decorative parts (strips, stripes, screens, lamps, holograms, particles) no longer cast shadows. Terrain, structures, the pod, crew and machines keep full shadows.
+- **Lights:**
+  - A new `LightCuller` runs 4x per second and switches off any light further than range + 45 m from the camera.
+  - Bright lights (burning pod, strobes, floods) use range + 120 m so they never pop.
+  - Interior lights of a zone you are not in use range + 12 m.
+  - A point or spot light has a hard range and the dusk fog swallows anything past about 200 m, so this is visually lossless. The Sun and visor light are never culled.
+  - URP per-object light cap is 6 / 8 / 8 on High / Ultra / Ultra+. This deviates from the suggested 4 / 6 / 8 on purpose: a cap of 4 would visibly change the bunker's lighting mood.
+- **Camera:** clears to the dusk fog colour when the procedural skybox shader is unavailable, so the sky never flashes black.
+- **Simulation tick rates:**
+  - Run at 10 Hz: atmosphere flow, pipe flow and wear, power balance, crew decisions, bench labour and the craft queue.
+  - Run at 5 Hz: rock stability and objective checks.
+  - Stay every frame: player movement, mouse look, crew movement (smooth per-frame follow of the 10 Hz target), doors, cutscenes, audio, hologram scroll.
+- **Per-frame allocations removed:**
+  - The pipe update's shared-material `SetColor` call on every segment.
+  - The power update's `new List` plus a lambda sort every frame (now a cached, sorted list).
+  - String-concatenated link keys and a once-flag key that were built every frame in atmosphere, pipes and crew.
+  - The build-ghost's per-frame `GetComponentsInChildren`, string key, `Array.IndexOf` boxing and reason strings.
+  - Closures in the crew's cage check.
+  - `PlayClipAtPoint`, which spawned a GameObject per sound (now a fixed pool of 18 audio sources).
+- **Crew fix found along the way:** a refused order no longer re-plans and re-logs every frame. It waits 5 s.
+- **HUD:** OnGUI runs several times per frame, so every label is now a cached string rebuilt about every 0.15 s from Update. Non-interactive drawing happens only on the Repaint pass, and the settings, craft and help text are cached.
+- **Aim ray:** the interaction raycast runs on alternate frames (every frame in build mode or while digging), and the aimed-at component lookup is cached by collider.
+- **Physics:** moving doors and crew colliders now have kinematic Rigidbodies, so moving them does not rebuild the static collision tree. Fixed timestep is 30 Hz because nothing uses rigid-body simulation.
+- **Load time:** procedural textures are painted on all CPU cores (`Parallel.For`), and the CPU copy is dropped after upload (half the RAM, same pixels).
+- **Editor:** URP asset creation sets the SRP Batcher and light cap, and `Repair URP Setup` only saves assets when something actually changed.
+- **New:** Show FPS in Settings (and **F3**), on by default. It shows smoothed FPS, ms per frame and lights active/total.
+- **Verification:** strict .NET 8 compile of every script against the UnityEngine 2021.3 reference assemblies plus URP and UnityEditor stubs, warnings as errors: 0 errors and 0 warnings both with and without `UNITY_EDITOR`.

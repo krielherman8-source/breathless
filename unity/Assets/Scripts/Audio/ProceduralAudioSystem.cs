@@ -14,6 +14,9 @@ namespace Breathless
         readonly Dictionary<string, AudioClip> clips = new Dictionary<string, AudioClip>();
         AudioSource breath, wind, hum, hiss;
         AudioLowPassFilter humFilter;
+        AudioSource[] pool2d, pool3d;     // one-shots reuse a fixed set of sources: no GameObject spawned per sound
+        int next2d, next3d;
+        float breathVol, windVol, humVol, breathPitch = 1f, humCut = 8000f;
         float hissLevel;
         Vector3 hissPos;
 
@@ -39,6 +42,20 @@ namespace Breathless
             clips["spinup"] = Make(3f, (t, r) => Mathf.Sin(6.283f * (40f + t * t * 60f) * t) * 0.35f * Mathf.Min(1f, t));
             breath = Loop("breath", 0.4f, false); wind = Loop("wind", 0.5f, false); hum = Loop("hum", 0.25f, false); hiss = Loop("hiss", 0f, true);
             humFilter = hum.gameObject.AddComponent<AudioLowPassFilter>();
+            pool2d = MakePool(4, 0f); pool3d = MakePool(14, 1f);
+        }
+
+        AudioSource[] MakePool(int count, float spatial)
+        {
+            var arr = new AudioSource[count];
+            for (int i = 0; i < count; i++)
+            {
+                var go = new GameObject("OneShot" + i); go.transform.SetParent(transform);
+                var s = go.AddComponent<AudioSource>();
+                s.playOnAwake = false; s.spatialBlend = spatial; s.minDistance = 2f; s.maxDistance = 70f; s.rolloffMode = AudioRolloffMode.Linear;
+                arr[i] = s;
+            }
+            return arr;
         }
 
         static float noiseState; static uint seed = 22222;
@@ -68,13 +85,16 @@ namespace Breathless
         public void Play(string name, float vol)
         {
             AudioClip c; if (!clips.TryGetValue(name, out c)) return;
-            if (Game.Player != null) AudioSource.PlayClipAtPoint(c, Game.Player.Cam.transform.position, vol * Bus(AudioBus.Effects));
+            var s = pool2d[next2d]; next2d = (next2d + 1) % pool2d.Length;
+            s.PlayOneShot(c, vol * Bus(AudioBus.Effects));
         }
 
         public void PlayAt(string name, Vector3 pos, float vol)
         {
             AudioClip c; if (!clips.TryGetValue(name, out c)) return;
-            AudioSource.PlayClipAtPoint(c, pos, vol * Bus(AudioBus.Effects));
+            var s = pool3d[next3d]; next3d = (next3d + 1) % pool3d.Length;
+            s.transform.position = pos;
+            s.PlayOneShot(c, vol * Bus(AudioBus.Effects));
         }
 
         public void Hiss(Vector3 pos, float amount) { if (amount > hissLevel) { hissLevel = amount; hissPos = pos; } }
@@ -84,12 +104,17 @@ namespace Breathless
             if (Game.Player == null || Game.State == null) return;
             var p = Game.Player; float suit = Game.State.suit;
             bool outside = !Game.Atmos.Breathable(p.Zone);
-            breath.volume = Bus(AudioBus.Effects) * (outside ? 0.6f : 0.25f);
-            breath.pitch = suit <= 0.5f ? 1.8f : suit < 25f ? 1.45f : outside ? 1.1f : 0.95f;
-            wind.volume = Bus(AudioBus.Ambience) * (p.Zone == ZoneId.Surface ? 0.55f : 0.06f);
-            hum.volume = Bus(AudioBus.Ambience) * (p.Zone == ZoneId.Surface ? 0.03f : 0.25f);
-            humFilter.cutoffFrequency = outside ? 600f : 8000f;   // room hum muffles as you go onto suit air
-            hiss.transform.position = hissPos; hiss.volume = Bus(AudioBus.Effects) * hissLevel;
+            bool surface = p.Zone == ZoneId.Surface;
+            float dt = Time.unscaledDeltaTime * 4f;     // glide to the targets: no clicks when you walk through a door
+            float fx = Bus(AudioBus.Effects), amb = Bus(AudioBus.Ambience);
+            breathVol = Mathf.MoveTowards(breathVol, fx * (outside ? 0.6f : 0.25f), dt);
+            breathPitch = Mathf.MoveTowards(breathPitch, suit <= 0.5f ? 1.8f : suit < 25f ? 1.45f : outside ? 1.1f : 0.95f, dt);
+            windVol = Mathf.MoveTowards(windVol, amb * (surface ? 0.55f : 0.06f), dt);
+            humVol = Mathf.MoveTowards(humVol, amb * (surface ? 0.03f : 0.25f), dt);
+            humCut = Mathf.MoveTowards(humCut, outside ? 600f : 8000f, dt * 20000f);   // room hum muffles as you go onto suit air
+            breath.volume = breathVol; breath.pitch = breathPitch;
+            wind.volume = windVol; hum.volume = humVol; humFilter.cutoffFrequency = humCut;
+            hiss.transform.position = hissPos; hiss.volume = fx * hissLevel;
             hissLevel = Mathf.Max(0f, hissLevel - Time.deltaTime);
         }
     }

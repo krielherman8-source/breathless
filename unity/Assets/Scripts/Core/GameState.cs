@@ -17,6 +17,7 @@ namespace Breathless
         public bool objectiveStrip = true;
         public int quality; // QualityPreset
         public bool cutscenes = true;
+        public bool showFps = true;
 
         const string Key = "breathless_settings_v1";
 

@@ -78,7 +78,9 @@ namespace Breathless
             var h = new float[n * n];
             var ac = new Color32[n * n];
             var mc = new Color32[n * n];
-            for (int y = 0; y < n; y++)
+            // pure math only (no Unity objects) so the heavy per-pixel painting runs on every CPU core: much faster load
+            System.Threading.Tasks.Parallel.For(0, n, y =>
+            {
                 for (int x = 0; x < n; x++)
                 {
                     Color c; float ht, me, sm;
@@ -87,9 +89,11 @@ namespace Breathless
                     ac[y * n + x] = c;
                     mc[y * n + x] = new Color(me, 1f, 0f, sm);
                 }
+            });
             var nc = new Color32[n * n];
             float k = 4f * bump;
-            for (int y = 0; y < n; y++)
+            System.Threading.Tasks.Parallel.For(0, n, y =>
+            {
                 for (int x = 0; x < n; x++)
                 {
                     float l = h[y * n + (x + n - 1) % n], r = h[y * n + (x + 1) % n];
@@ -97,11 +101,13 @@ namespace Breathless
                     var v = new Vector3((l - r) * k, (d - u) * k, 1f).normalized;
                     nc[y * n + x] = new Color(v.x * 0.5f + 0.5f, v.y * 0.5f + 0.5f, v.z * 0.5f + 0.5f, 1f);
                 }
-            alb.SetPixels32(ac); alb.Apply(true, false);
-            nrm.SetPixels32(nc); nrm.Apply(true, false);
-            ms.SetPixels32(mc); ms.Apply(true, false);
+            });
+            // makeNoLongerReadable = true: the CPU copy is dropped once uploaded (same pixels on screen, half the RAM)
+            alb.SetPixels32(ac); alb.Apply(true, true);
+            nrm.SetPixels32(nc); nrm.Apply(true, true);
+            ms.SetPixels32(mc); ms.Apply(true, true);
             foreach (var t in new[] { alb, nrm, ms }) { t.wrapMode = TextureWrapMode.Repeat; t.anisoLevel = aniso; t.filterMode = FilterMode.Trilinear; }
-            var m = new Material(lit) { name = "BR_" + key };
+            var m = new Material(lit) { name = "BR_" + key, enableInstancing = true };
             m.SetTexture("_BaseMap", alb); m.SetTexture("_MainTex", alb);
             m.SetColor("_BaseColor", Color.white); m.SetColor("_Color", Color.white);
             m.SetTexture("_BumpMap", nrm); m.SetFloat("_BumpScale", 1f); m.EnableKeyword("_NORMALMAP");
@@ -216,7 +222,7 @@ namespace Breathless
             string k = key + "#" + ColorUtility.ToHtmlStringRGBA(tint);
             Material m;
             if (cache.TryGetValue(k, out m)) return m;
-            m = new Material(Get(key)) { name = "BR_" + k };
+            m = new Material(Get(key)) { name = "BR_" + k, enableInstancing = true };
             m.SetColor("_BaseColor", tint); m.SetColor("_Color", tint);
             cache[k] = m;
             return m;
@@ -228,7 +234,7 @@ namespace Breathless
             string k = "emis#" + ColorUtility.ToHtmlStringRGB(c) + intensity.ToString("0.0");
             Material m;
             if (cache.TryGetValue(k, out m)) return m;
-            m = new Material(lit) { name = "BR_" + k };
+            m = new Material(lit) { name = "BR_" + k, enableInstancing = true };
             m.SetColor("_BaseColor", c * 0.3f); m.SetColor("_Color", c * 0.3f);
             SetEmission(m, c * intensity);
             cache[k] = m;
@@ -256,7 +262,7 @@ namespace Breathless
             for (int y = 0; y < 64; y++) for (int x = 0; x < 4; x++) tex.SetPixel(x, y, new Color(1, 1, 1, (y % 8) < 2 ? 1f : 0.45f));
             tex.Apply(); tex.wrapMode = TextureWrapMode.Repeat;
             Color c = valid ? GameConfig.Cyan : GameConfig.Danger;
-            m = new Material(lit) { name = "BR_" + k };
+            m = new Material(lit) { name = "BR_" + k, enableInstancing = true };
             MakeTransparent(m);
             m.SetTexture("_BaseMap", tex); m.SetTexture("_MainTex", tex);
             m.SetColor("_BaseColor", new Color(c.r, c.g, c.b, 0.32f)); m.SetColor("_Color", new Color(c.r, c.g, c.b, 0.32f));
@@ -271,7 +277,7 @@ namespace Breathless
             string k = "liq#" + ColorUtility.ToHtmlStringRGB(c);
             Material m;
             if (cache.TryGetValue(k, out m)) return m;
-            m = new Material(Get("wetsoil")) { name = "BR_" + k };
+            m = new Material(Get("wetsoil")) { name = "BR_" + k, enableInstancing = true };
             MakeTransparent(m);
             m.SetColor("_BaseColor", new Color(c.r, c.g, c.b, alpha)); m.SetColor("_Color", new Color(c.r, c.g, c.b, alpha));
             m.SetFloat("_Smoothness", smooth);
@@ -291,7 +297,7 @@ namespace Breathless
                     tex.SetPixel(x, y, new Color(1, 1, 1, Mathf.Clamp01(1f - d) * Mathf.Clamp01(1f - d)));
                 }
             tex.Apply();
-            m = new Material(particle) { name = "BR_" + k };
+            m = new Material(particle) { name = "BR_" + k, enableInstancing = true };
             MakeTransparent(m);
             m.SetTexture("_BaseMap", tex); m.SetTexture("_MainTex", tex);
             m.SetColor("_BaseColor", c); m.SetColor("_Color", c);
@@ -301,22 +307,22 @@ namespace Breathless
 
         public static Material Unlit(Color c)
         {
-            var m = new Material(unlit);
+            var m = new Material(unlit) { enableInstancing = true };
             m.SetColor("_BaseColor", c); m.SetColor("_Color", c);
             return m;
         }
     }
 
-    /// <summary>Scrolls hologram scanlines and pulses alpha.</summary>
+    /// <summary>Scrolls the hologram scanlines. Touches only the two shared hologram materials (no per-frame allocations).</summary>
     public class HologramFx : MonoBehaviour
     {
+        Material cyan, red;
+        void Start() { cyan = ProceduralMaterials.Holo(true); red = ProceduralMaterials.Holo(false); }
         void Update()
         {
-            foreach (var r in GetComponentsInChildren<Renderer>())
-            {
-                var m = r.sharedMaterial;
-                if (m != null && m.name.StartsWith("BR_holo")) m.SetTextureOffset("_BaseMap", new Vector2(0f, -Time.time * 0.6f));
-            }
+            var o = new Vector2(0f, -Time.time * 0.6f);
+            cyan.SetTextureOffset("_BaseMap", o);
+            red.SetTextureOffset("_BaseMap", o);
         }
     }
 }

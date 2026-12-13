@@ -20,7 +20,7 @@ PlayerSettings:
   fullscreenMode: 1
   runInBackground: 1
   resizableWindow: 1
-  bundleVersion: 0.5.0
+  bundleVersion: 0.5.1
   activeInputHandler: 0
   scriptingBackend:
     Standalone: 0

@@ -48,12 +48,14 @@ namespace Breathless
             public bool Liquid;
             public bool SumpFuelMode;
             public float Delivered;
+            public bool FilterNoted;
         }
 
         public readonly List<Run> Runs = new List<Run>();
         public bool SparkSource { get; private set; }
         public float ScrubbedPerSecond { get; private set; }
         int rngSeed = 1234;
+        float acc;
 
         public void Init() { Game.Saveables.Add(this); }
 
@@ -141,7 +143,14 @@ namespace Breathless
         void Update()
         {
             if (!Game.SimRunning) return;
-            float dt = Time.deltaTime;
+            acc += Time.deltaTime;                       // pipe flow / wear: 10 Hz
+            if (acc < GameConfig.LogicStep) return;
+            float dt = acc; acc = 0f;
+            Step(dt);
+        }
+
+        void Step(float dt)
+        {
             SparkSource = false;
             float scrub = 0f;
             foreach (var r in Runs)
@@ -165,7 +174,6 @@ namespace Breathless
                     }
                     if (s.LeakFraction > 0.05f) Game.Audio.Hiss(s.transform.position, s.LeakFraction);
                     through *= 1f - s.LeakFraction * 0.5f;
-                    s.Body.sharedMaterial.SetColor("_EmissionColor", Color.black);
                 }
                 if (r.Segments.Count == 0) continue;
                 float delivered = blocked ? 0f : through;
@@ -173,7 +181,7 @@ namespace Breathless
                 if (!r.Liquid)
                 {
                     r.Filter = Mathf.Max(0f, r.Filter - flow * dt / GameConfig.FilterLitres);
-                    if (r.Filter < 0.3f && Game.State.Once("filter_" + r.Source.Uid)) Game.Log("Monitor: scrubber filter under 30%.");
+                    if (r.Filter < 0.3f && !r.FilterNoted) { r.FilterNoted = true; Game.Log("Monitor: scrubber filter under 30%."); }
                     var b = Game.Atmos.Get(ZoneId.Bunker);
                     float co2 = Mathf.Min(b.CO2, delivered * 0.45f * dt);
                     b.CO2 -= co2; scrub += co2 / Mathf.Max(dt, 1e-4f);

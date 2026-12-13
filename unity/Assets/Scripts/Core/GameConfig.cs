@@ -18,7 +18,7 @@ namespace Breathless
     /// </summary>
     public static class GameConfig
     {
-        public const string Version = "0.5.0";
+        public const string Version = "0.5.1";
         public const int SaveSchema = 1;
 
         // ---------- Breathing (litres of O2 per second) ----------
@@ -165,6 +165,16 @@ namespace Breathless
         public const int CacheStripScrap = 2;
         public const int LandfillPayoff = 8;
         public const float AutosaveSeconds = 60f;
+
+        // ---------- Performance (v0.5.1): simulation tick rates and culling. None of these change what you see. ----------
+        public const float LogicStep = 0.1f;          // 10 Hz: atmosphere, pipes, power, crew AI, bench labour
+        public const float SlowStep = 0.2f;           // 5 Hz: rock stability, objective checks
+        public const float HudRefresh = 0.15f;        // cached HUD strings
+        public const float LightCullInterval = 0.25f;
+        public const float LightMarginNear = 45f;     // beyond range + 45 m a light cannot reach anything visible through the fog
+        public const float LightMarginFar = 120f;     // bright lights (fires, strobes, floods) keep a big margin so they never pop
+        public const float LightMarginInterior = 12f; // interior lights of a zone you are not standing in
+        public static readonly int[] MaxAdditionalLights = { 6, 8, 8 };   // High / Ultra / Ultra+ (URP per-object cap is 8)
 
         public static float PresetRenderScale(QualityPreset p)
         {

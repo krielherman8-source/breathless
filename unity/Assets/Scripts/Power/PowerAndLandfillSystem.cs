@@ -24,6 +24,10 @@ namespace Breathless
         public float Supply, Demand, LandfillWatts, GeneratorWatts;
         public bool SparkSource { get; private set; }
         Spinner turbineSpinner;
+        float acc;
+        readonly List<Consumer> ordered = new List<Consumer>();
+        bool dirty = true;
+        static readonly System.Comparison<Consumer> ByPriority = (a, b) => b.priority.CompareTo(a.priority);
         readonly List<Light> pylonLamps = new List<Light>();
 
         public bool FeedLive
@@ -47,11 +51,24 @@ namespace Breathless
         public void SetConsumer(string id, float watts, int priority)
         {
             Consumer c;
-            if (!consumers.TryGetValue(id, out c)) { c = new Consumer { id = id }; consumers[id] = c; }
+            if (!consumers.TryGetValue(id, out c)) { c = new Consumer { id = id }; consumers[id] = c; dirty = true; }
+            if (c.priority != priority) dirty = true;
             c.watts = watts; c.priority = priority;
         }
 
-        public void RemoveConsumer(string id) { consumers.Remove(id); }
+        public void RemoveConsumer(string id) { consumers.Remove(id); dirty = true; }
+
+        List<Consumer> Ordered()
+        {
+            if (dirty)
+            {
+                ordered.Clear();
+                foreach (var c in consumers.Values) ordered.Add(c);
+                ordered.Sort(ByPriority);
+                dirty = false;
+            }
+            return ordered;
+        }
 
         public bool Powered(string id) { Consumer c; return consumers.TryGetValue(id, out c) && c.on; }
 
@@ -136,7 +153,14 @@ namespace Breathless
         void Update()
         {
             if (!Game.SimRunning) return;
-            float dt = Time.deltaTime;
+            acc += Time.deltaTime;                       // power balance: 10 Hz
+            if (acc < GameConfig.LogicStep) return;
+            float dt = acc; acc = 0f;
+            Step(dt);
+        }
+
+        void Step(float dt)
+        {
             SparkSource = false;
             // landfill methane -> generator burner kit (T2+). Excess goes to the flare or vents.
             float ch4 = 0f;
@@ -165,11 +189,11 @@ namespace Breathless
             for (int i = 0; i < pylonLamps.Count; i++) pylonLamps[i].intensity = FeedLive ? 3f : (PylonShorted[i] ? Mathf.PingPong(Time.time * 4f, 1f) * 2f : 0f);
             Supply = feed + GeneratorWatts + (briqWatts - needFromBriq);
             // priority service: high priority first
-            var list = new List<Consumer>(consumers.Values);
-            list.Sort((a, b) => b.priority.CompareTo(a.priority));
+            var list = Ordered();
             float left = feed + LandfillWatts + briqWatts; Demand = 0f;
-            foreach (var c in list)
+            for (int ci = 0; ci < list.Count; ci++)
             {
+                var c = list[ci];
                 bool was = c.on;
                 c.on = left >= c.watts; if (c.on) left -= c.watts;
                 Demand += c.watts;

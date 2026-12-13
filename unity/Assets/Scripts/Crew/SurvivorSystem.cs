@@ -26,6 +26,9 @@ namespace Breathless
         public bool HasTrip;
         public Transform Body, CollarRing;
         public Light CollarLed;
+        public bool hasMove; public Vector3 moveTarget; public float moveSpeed;   // set by the 10 Hz AI, followed every frame
+        public float orderCooldown;       // after a refused order: do not re-plan (and re-log) for a few seconds
+        public bool amberNoted;
     }
 
     /// <summary>
@@ -42,6 +45,7 @@ namespace Breathless
         public Survivor Carried;
         public float LabourMul = 1f;
         int crewNumber;
+        float aiAcc;
 
         public int CrewCount { get { int c = 0; foreach (var s in All) if (s.State == SurvivorState.Crew) c++; return c; } }
 
@@ -82,6 +86,8 @@ namespace Breathless
             it.HoldSeconds = GameConfig.CollarFitSeconds;
             it.CanUse = () => s.State == SurvivorState.Trapped || s.State == SurvivorState.Sedated || s.State == SurvivorState.Crew;
             it.OnUse = () => Use(s);
+            var rb = go.AddComponent<Rigidbody>(); rb.isKinematic = true; rb.useGravity = false;   // moving colliders need a kinematic body
+            foreach (var rr in go.GetComponentsInChildren<Renderer>()) rr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;   // crew keep full shadows
             All.Add(s);
             return s;
         }
@@ -240,18 +246,51 @@ namespace Breathless
 
         static void Add(Survivor s, Vector3 p, int action) { s.Path.Add(p); s.PathActions.Add(action); }
 
-        void Refuse(Survivor s, string why) { Game.Log(s.Name + ": can't reach " + GameConfig.ZoneName(s.Site) + ": " + why); }
+        void Refuse(Survivor s, string why) { s.orderCooldown = 5f; Game.Log(s.Name + ": can't reach " + GameConfig.ZoneName(s.Site) + ": " + why); }
 
         // ---------------- update ----------------
+        // Movement and cosmetics run every frame. Decisions (breathing, collar charge, path planning, dock seeking)
+        // run at 10 Hz and only set a target for the per-frame mover.
         void Update()
         {
             if (!Game.SimRunning) return;
             float dt = Time.deltaTime;
             var player = Game.Player;
             if (Input.GetKeyDown(KeyCode.Z) && player.Aimed != null) { var a = player.Aimed.GetComponentInParent<Survivor>(); if (a != null && a.State == SurvivorState.Crew) CycleSite(a); }
-            float labourMul = 0f; int labourers = 0;
-            foreach (var s in All)
+            for (int i = 0; i < All.Count; i++) Motion(All[i], dt);
+            aiAcc += dt;
+            if (aiAcc < GameConfig.LogicStep) return;
+            float step = aiAcc; aiAcc = 0f;
+            Think(step);
+        }
+
+        void Motion(Survivor s, float dt)
+        {
+            if (s.State == SurvivorState.Carried)
             {
+                s.transform.position = Game.Player.transform.position + Game.Player.transform.forward * 0.8f + Vector3.up * 0.3f;
+                return;
+            }
+            if (s.State == SurvivorState.Trapped) { s.Body.localRotation = Quaternion.Euler(0, IsThrashing(s) ? Mathf.Sin(Time.time * 25f) * 25f : 0f, 0); return; }
+            if (!s.hasMove) return;
+            var p = s.transform.position; var flat = new Vector3(s.moveTarget.x - p.x, 0, s.moveTarget.z - p.z);
+            float d = flat.magnitude;
+            if (d > 0.05f)
+            {
+                var stepV = flat / d * Mathf.Min(d, s.moveSpeed * dt);
+                s.transform.position = Ground(p + stepV);
+                s.transform.rotation = Quaternion.Slerp(s.transform.rotation, Quaternion.LookRotation(flat), dt * 6f);
+            }
+        }
+
+        void Think(float dt)
+        {
+            var player = Game.Player;
+            float labourMul = 0f; int labourers = 0;
+            for (int i = 0; i < All.Count; i++)
+            {
+                var s = All[i];
+                s.hasMove = false;
                 s.Zone = Game.World.ZoneAt(s.transform.position + Vector3.up);
                 float dist = Vector3.Distance(s.transform.position, player.transform.position);
                 switch (s.State)
@@ -263,9 +302,7 @@ namespace Breathless
                     case SurvivorState.Trapped:
                         s.Timer -= dt;
                         if (s.Timer <= 0f) { s.State = SurvivorState.Fleeing; s.Timer = 20f; Game.Log("Monitor: a feral tore free of the cage."); }
-                        s.Body.localRotation = Quaternion.Euler(0, IsThrashing(s) ? Mathf.Sin(Time.time * 25f) * 25f : 0f, 0); break;
-                    case SurvivorState.Carried:
-                        s.transform.position = player.transform.position + player.transform.forward * 0.8f + Vector3.up * 0.3f; break;
+                        break;
                     case SurvivorState.Crew: CrewTick(s, dist, dt); if (s.Job == CrewJob.Labor) { labourers++; labourMul += s.Charge / GameConfig.CollarSeconds < GameConfig.CollarRed ? GameConfig.RedWorkMul : 1f; } break;
                     case SurvivorState.Down:
                         s.Timer -= dt; s.Body.localRotation = Quaternion.Euler(80f, 0, 0);
@@ -273,6 +310,12 @@ namespace Breathless
                 }
             }
             LabourMul = labourers > 0 ? labourMul / labourers : 1f;
+        }
+
+        bool CageOccupied(BuiltObject c)
+        {
+            for (int i = 0; i < All.Count; i++) if (All[i].Cage == c) return true;
+            return false;
         }
 
         void Roam(Survivor s, float dist, float dt)
@@ -291,7 +334,7 @@ namespace Breathless
                 if (cd < GameConfig.BaitRadius && Vector3.Distance(c.transform.position, Game.Player.transform.position) > 3f)
                 {
                     Walk(s, c.transform.position, 2f, dt);
-                    if (cd < 0.6f && !Cages.Exists(o => o == c && All.Exists(x => x.Cage == c)))
+                    if (cd < 0.6f && !CageOccupied(c))
                     {
                         int t = c.Tier - 1;
                         s.State = SurvivorState.Trapped; s.Cage = c; s.Timer = GameConfig.CageThrash[t] + GameConfig.CageCalm[t];
@@ -309,11 +352,13 @@ namespace Breathless
             bool ok = Game.Atmos.Breathe(s.Zone, GameConfig.SurvivorO2Rest * mul, dt);
             s.Reserve = ok ? Mathf.Min(GameConfig.CrewAirReserve, s.Reserve + 5f * dt) : s.Reserve - dt;
             if (s.Reserve <= 0f) { s.State = SurvivorState.Down; s.Timer = 30f; s.Reserve = 10f; Game.Log(s.Name + " collapsed (no air)."); }
+            s.orderCooldown -= dt;
             s.Charge -= dt;
             float frac = s.Charge / GameConfig.CollarSeconds;
             s.CollarLed.color = frac < GameConfig.CollarRed ? GameConfig.Danger : frac < GameConfig.CollarAmber ? GameConfig.Amber : GameConfig.Cyan;
             s.CollarLed.intensity = frac < GameConfig.CollarRed ? Mathf.PingPong(Time.time * 3f, 1f) : 0.8f;
-            if (frac < GameConfig.CollarAmber && Game.State.Once("amber_" + s.Name + (int)(Game.State.playTime / 1800f))) Game.Log(s.Name + ": collar under 25%.");
+            if (frac < GameConfig.CollarAmber && !s.amberNoted) { s.amberNoted = true; Game.Log(s.Name + ": collar under 25%."); }
+            else if (frac > GameConfig.CollarAmber + 0.05f) s.amberNoted = false;
             if (s.Charge <= 0f)
             {
                 s.State = Random.value < 0.5f && dist < 5f ? SurvivorState.Roaming : SurvivorState.Fleeing;
@@ -333,12 +378,12 @@ namespace Breathless
             if (s.HasTrip) { FollowPath(s, dt); return; }
             if (s.Job == CrewJob.Follow)
             {
-                if (s.Zone != Game.Player.Zone && Game.Player.Zone != ZoneId.Airlock) Order(s, Game.Player.Zone);
+                if (s.Zone != Game.Player.Zone && Game.Player.Zone != ZoneId.Airlock) { if (s.orderCooldown <= 0f) Order(s, Game.Player.Zone); }
                 else if (dist > 2.5f) Walk(s, Game.Player.transform.position, GameConfig.CrewWalkSpeed, dt);
             }
             else if (s.Job == CrewJob.Labor)
             {
-                if (s.Zone != s.Site) { Order(s, s.Site); s.Job = s.HasTrip ? CrewJob.Labor : CrewJob.Wander; return; }
+                if (s.Zone != s.Site) { if (s.orderCooldown > 0f) return; Order(s, s.Site); s.Job = s.HasTrip ? CrewJob.Labor : CrewJob.Wander; return; }
                 Vector3 bench; if (Game.World.BenchPos.TryGetValue(s.Zone, out bench)) Walk(s, bench + new Vector3(0, 0, -1.2f), GameConfig.CrewWalkSpeed, dt);
             }
             else if (s.Job == CrewJob.Tend)
@@ -349,7 +394,7 @@ namespace Breathless
             else if (s.Job == CrewJob.Haul)
             {
                 if (s.Zone == ZoneId.Mine && Random.value < dt / 40f) Game.State.ore++;
-                if (s.Zone != ZoneId.Mine && !Game.Dig.MineBlocked()) Order(s, ZoneId.Mine);
+                if (s.Zone != ZoneId.Mine && s.orderCooldown <= 0f && !Game.Dig.MineBlocked()) Order(s, ZoneId.Mine);
             }
             else Walk(s, s.transform.position + new Vector3(Mathf.Sin(Time.time * 0.2f + s.Index), 0, Mathf.Cos(Time.time * 0.17f + s.Index)), 0.8f, dt);
         }
@@ -389,17 +434,12 @@ namespace Breathless
             if (s.Path.Count == 0) s.HasTrip = false;
         }
 
-        static float Walk(Survivor s, Vector3 target, float speed, float dt)
+        /// <summary>Sets the survivor's walk target for the per-frame mover. Returns the flat distance to it.</summary>
+        float Walk(Survivor s, Vector3 target, float speed, float dt)
         {
-            var p = s.transform.position; var flat = new Vector3(target.x - p.x, 0, target.z - p.z);
-            float d = flat.magnitude;
-            if (d > 0.05f)
-            {
-                var step = flat / d * Mathf.Min(d, speed * dt);
-                s.transform.position = Ground(p + step);
-                s.transform.rotation = Quaternion.Slerp(s.transform.rotation, Quaternion.LookRotation(flat), dt * 6f);
-            }
-            return d;
+            var p = s.transform.position;
+            s.hasMove = true; s.moveTarget = target; s.moveSpeed = speed;
+            return new Vector3(target.x - p.x, 0, target.z - p.z).magnitude;
         }
 
         public void KnockDown(Bounds footprint)

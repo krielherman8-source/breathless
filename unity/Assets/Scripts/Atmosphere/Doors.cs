@@ -40,6 +40,7 @@ namespace Breathless
         void Update()
         {
             float target = WantOpen && !Locked ? 1f : 0f;
+            if (Mathf.Approximately(t, target)) return;
             float prev = t;
             t = Mathf.MoveTowards(t, target, Time.deltaTime * Speed);
             if (!Mathf.Approximately(prev, t)) Apply();

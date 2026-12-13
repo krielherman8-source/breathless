@@ -30,7 +30,8 @@ namespace Breathless.EditorTools
         public static void EnsureUrpSetup()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return;
-            if (!AssetDatabase.IsValidFolder(SettingsDir)) AssetDatabase.CreateFolder("Assets", "Settings");
+            bool changed = false;
+            if (!AssetDatabase.IsValidFolder(SettingsDir)) { AssetDatabase.CreateFolder("Assets", "Settings"); changed = true; }
             var asset = GraphicsSettings.defaultRenderPipeline as UniversalRenderPipelineAsset;
             if (asset == null)
             {
@@ -44,9 +45,12 @@ namespace Breathless.EditorTools
                     asset.msaaSampleCount = 4;
                     asset.shadowDistance = 120f;
                     asset.shadowCascadeCount = 4;
+                    asset.useSRPBatcher = true;                 // SRP Batcher: cheap per-material draw calls
+                    asset.maxAdditionalLightsCount = GameConfig.MaxAdditionalLights[0];
                     AssetDatabase.CreateAsset(asset, SettingsDir + "/Breathless_URP.asset");
                 }
                 GraphicsSettings.defaultRenderPipeline = asset;
+                changed = true;
                 for (int i = 0; i < QualitySettings.names.Length; i++)
                 {
                     QualitySettings.SetQualityLevel(i, false);
@@ -55,22 +59,24 @@ namespace Breathless.EditorTools
                 QualitySettings.SetQualityLevel(0, false);
                 Debug.Log("Breathless: URP pipeline asset created and assigned.");
             }
-            EnsureShaderHolder("Lit", "Universal Render Pipeline/Lit");
-            EnsureShaderHolder("Unlit", "Universal Render Pipeline/Unlit");
-            EnsureShaderHolder("Particles", "Universal Render Pipeline/Particles/Unlit");
+            if (!asset.useSRPBatcher) { asset.useSRPBatcher = true; EditorUtility.SetDirty(asset); changed = true; }
+            changed |= EnsureShaderHolder("Lit", "Universal Render Pipeline/Lit");
+            changed |= EnsureShaderHolder("Unlit", "Universal Render Pipeline/Unlit");
+            changed |= EnsureShaderHolder("Particles", "Universal Render Pipeline/Particles/Unlit");
             EnsureSceneInBuild();
-            AssetDatabase.SaveAssets();
+            if (changed) AssetDatabase.SaveAssets();   // nothing is written on a normal domain reload
         }
 
-        static void EnsureShaderHolder(string name, string shader)
+        static bool EnsureShaderHolder(string name, string shader)
         {
             if (!AssetDatabase.IsValidFolder("Assets/Resources")) AssetDatabase.CreateFolder("Assets", "Resources");
             if (!AssetDatabase.IsValidFolder("Assets/Resources/BreathlessShaders")) AssetDatabase.CreateFolder("Assets/Resources", "BreathlessShaders");
             string path = "Assets/Resources/BreathlessShaders/" + name + ".mat";
-            if (AssetDatabase.LoadAssetAtPath<Material>(path) != null) return;
+            if (AssetDatabase.LoadAssetAtPath<Material>(path) != null) return false;
             var s = Shader.Find(shader);
-            if (s == null) return;
+            if (s == null) return false;
             AssetDatabase.CreateAsset(new Material(s), path);
+            return true;
         }
 
         static void EnsureSceneInBuild()

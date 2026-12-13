@@ -16,21 +16,27 @@ namespace Breathless
         public Volume PostVolume;
         public Vignette Vignette;
         public ColorAdjustments Color;
-        float autosave;
+        float autosave, fxTimer;
+        static int appliedQuality = -1;
 
         void Awake()
         {
             Game.Reset();
+            LightCuller.Clear();
             Game.Boot = this;
             Game.Settings = GameSettings.Load();
             QualitySettings.vSyncCount = 1;
             Application.targetFrameRate = -1;
+            Physics.autoSyncTransforms = false;          // nothing moves a collider and then raycasts it in the same frame
+            Time.fixedDeltaTime = 1f / 30f;              // no rigidbodies to simulate: CharacterController runs in Update
+            appliedQuality = -1;
             ApplyQuality((QualityPreset)Game.Settings.quality);
 
             ProceduralMaterials.Init((QualityPreset)Game.Settings.quality);
             Game.World = BreathlessWorldBuilder.Build(new GameObject("World").transform);
             SetupPostProcessing();
 
+            gameObject.AddComponent<LightCuller>();
             Game.Audio = gameObject.AddComponent<ProceduralAudioSystem>();
             Game.Atmos = gameObject.AddComponent<AtmosphereSystem>();
             Game.Power = gameObject.AddComponent<PowerAndLandfillSystem>();
@@ -44,6 +50,9 @@ namespace Breathless
             var player = new GameObject("Player");
             Game.Player = player.AddComponent<FirstPersonController>();
             MainCamera = Game.Player.Init(Game.World.PlayerSpawn, Game.World.SpawnYaw);
+            // never flash black if the procedural skybox shader is unavailable: clear to the dusk horizon colour instead
+            MainCamera.clearFlags = RenderSettings.skybox == null ? CameraClearFlags.SolidColor : CameraClearFlags.Skybox;
+            MainCamera.backgroundColor = RenderSettings.fogColor;
             var camData = MainCamera.GetUniversalAdditionalCameraData();
             camData.renderPostProcessing = true;
             camData.antialiasing = AntialiasingMode.SubpixelMorphologicalAntiAliasing;
@@ -104,6 +113,8 @@ namespace Breathless
         public static void ApplyQuality(QualityPreset p)
         {
             int idx = (int)p;
+            if (idx == appliedQuality) return;           // only on a real change: never per frame
+            appliedQuality = idx;
             if (idx < QualitySettings.names.Length) QualitySettings.SetQualityLevel(idx, true);
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
             QualitySettings.lodBias = 2f + idx;
@@ -115,6 +126,8 @@ namespace Breathless
                 urp.shadowCascadeCount = 4;
                 urp.msaaSampleCount = p == QualityPreset.UltraPlus ? 8 : 4;
                 urp.supportsHDR = true;
+                urp.useSRPBatcher = true;
+                urp.maxAdditionalLightsCount = GameConfig.MaxAdditionalLights[idx];
             }
         }
 
@@ -128,8 +141,9 @@ namespace Breathless
             }
             if (Input.GetKeyDown(KeyCode.F5) && Game.SimRunning) { if (SaveSystem.Save()) Game.Toast("Saved"); }
             if (Input.GetKeyDown(KeyCode.F9)) SaveSystem.LoadAndRestart();
-            if (MainCamera != null) MainCamera.fieldOfView = Game.Flow == FlowState.Cutscene ? MainCamera.fieldOfView : Game.Settings.fov;
-            UpdateScreenFx();
+            if (MainCamera != null && Game.Flow != FlowState.Cutscene && !Mathf.Approximately(MainCamera.fieldOfView, Game.Settings.fov)) MainCamera.fieldOfView = Game.Settings.fov;
+            fxTimer += Time.unscaledDeltaTime;
+            if (fxTimer >= 0.1f) { fxTimer = 0f; UpdateScreenFx(); }
         }
 
         void UpdateScreenFx()

@@ -29,10 +29,18 @@ namespace Breathless
         public readonly List<Vector3> FeralSpawns = new List<Vector3>();
         public readonly Dictionary<string, Vector3> ScanSpots = new Dictionary<string, Vector3>();
         public Light Sun;
+        Bounds[] zb = new Bounds[7];
+        bool[] zh = new bool[7];
+
+        /// <summary>Call once after the world is built: copies zone bounds into flat arrays so ZoneAt is allocation-free and fast.</summary>
+        public void FinaliseBounds()
+        {
+            foreach (var kv in ZoneBounds) { zb[(int)kv.Key] = kv.Value; zh[(int)kv.Key] = true; }
+        }
 
         public ZoneId ZoneAt(Vector3 p)
         {
-            foreach (var kv in ZoneBounds) if (kv.Value.Contains(p)) return kv.Key;
+            for (int i = 1; i < 7; i++) if (zh[i] && zb[i].Contains(p)) return (ZoneId)i;
             return ZoneId.Surface;
         }
     }
@@ -76,8 +84,19 @@ namespace Breathless
             g.transform.localPosition = pos;
             g.transform.localScale = size;
             g.GetComponent<Renderer>().sharedMaterial = m;
-            if (!collider) Object.Destroy(g.GetComponent<Collider>());
+            if (!collider)
+            {
+                Object.Destroy(g.GetComponent<Collider>());
+                if (Mathf.Min(size.x, Mathf.Min(size.y, size.z)) < 0.5f) NoShadow(g);   // strips, skirts, stripes, screens: shadows add cost, not looks
+            }
             return g;
+        }
+
+        /// <summary>Tiny emissive / decorative parts do not cast shadows.</summary>
+        public static void NoShadow(GameObject g)
+        {
+            var r = g.GetComponent<Renderer>();
+            if (r != null) r.shadowCastingMode = ShadowCastingMode.Off;
         }
 
         public static GameObject Prim(PrimitiveType t, Transform parent, string name, Vector3 pos, Vector3 scale, Material m, bool collider = false, Vector3? euler = null)
@@ -89,7 +108,11 @@ namespace Breathless
             g.transform.localScale = scale;
             if (euler.HasValue) g.transform.localEulerAngles = euler.Value;
             g.GetComponent<Renderer>().sharedMaterial = m;
-            if (!collider) Object.Destroy(g.GetComponent<Collider>());
+            if (!collider)
+            {
+                Object.Destroy(g.GetComponent<Collider>());
+                if (Mathf.Max(scale.x, Mathf.Max(scale.y, scale.z)) < 0.5f) NoShadow(g);
+            }
             return g;
         }
 
@@ -101,6 +124,7 @@ namespace Breathless
             var l = g.AddComponent<Light>();
             l.type = LightType.Point; l.color = c; l.intensity = intensity; l.range = range;
             l.shadows = shadows ? LightShadows.Soft : LightShadows.None;
+            LightCuller.Track(l);
             return l;
         }
 
@@ -130,6 +154,8 @@ namespace Breathless
             col.color = grad;
             var r = g.GetComponent<ParticleSystemRenderer>();
             r.sharedMaterial = ProceduralMaterials.Particle(c);
+            r.shadowCastingMode = ShadowCastingMode.Off;
+            r.receiveShadows = false;
             return ps;
         }
 
@@ -147,7 +173,29 @@ namespace Breathless
             BuildArk(w, ZoneId.Ark03, new Vector3(90f, 0f, 210f), new Vector3(20f, 7f, 16f), new Color(1f, 0.78f, 0.3f), "ARK-03  GENERATE / STORE / MINE");
             BuildLandfill(w);
             BuildLanesAndPylons(w);
+            w.FinaliseBounds();
+            StaticBatchWorld(w);
             return w;
+        }
+
+        /// <summary>
+        /// Combines every motionless world mesh (bunker, ARK hulls, bluff, lane posts, boulders...) into a few big
+        /// static batches, grouped by material. Doors, hatches, the pod, the strobe lens and the terrain chunks are left
+        /// alone, and colliders are untouched, so gameplay is identical.
+        /// </summary>
+        static void StaticBatchWorld(WorldRefs w)
+        {
+            var list = new List<GameObject>(2048);
+            foreach (var r in root.GetComponentsInChildren<MeshRenderer>())
+            {
+                var go = r.gameObject;
+                if (go.name.StartsWith("TerrainChunk") || go.name == "StrobeLens") continue;
+                if (w.Pod != null && r.transform.IsChildOf(w.Pod)) continue;
+                if (r.GetComponentInParent<Door>() != null) continue;
+                if (r.GetComponent<MeshFilter>() == null) continue;
+                list.Add(go);
+            }
+            if (list.Count > 1) StaticBatchingUtility.Combine(list.ToArray(), root.gameObject);
         }
 
         static void BuildSkyAndLight(WorldRefs w)
@@ -181,32 +229,52 @@ namespace Breathless
 
         static void BuildTerrain()
         {
-            const int n = 241; const float span = 480f; float step = span / (n - 1);
+            const int n = 241; const float span = 480f; const int chunk = 40;   // 6 x 6 chunks of 40 x 40 quads
+            float step = span / (n - 1);
             Vector3 origin = new Vector3(-200f, 0f, -120f);
-            var verts = new Vector3[n * n]; var uvs = new Vector2[n * n];
-            for (int z = 0; z < n; z++)
-                for (int x = 0; x < n; x++)
+            var hts = new float[n * n];
+            for (int z = 0; z < n; z++) for (int x = 0; x < n; x++) hts[z * n + x] = GroundHeight(origin.x + x * step, origin.z + z * step);
+            var mat = ProceduralMaterials.Get("regolith");
+            var parent = new GameObject("Terrain").transform;
+            parent.SetParent(root);
+            int cv = chunk + 1;
+            var verts = new Vector3[cv * cv]; var nrms = new Vector3[cv * cv]; var tans = new Vector4[cv * cv]; var uvs = new Vector2[cv * cv];
+            var tris = new int[chunk * chunk * 6];
+            int t = 0;
+            for (int z = 0; z < chunk; z++)
+                for (int x = 0; x < chunk; x++)
                 {
-                    float wx = origin.x + x * step, wz = origin.z + z * step;
-                    verts[z * n + x] = new Vector3(wx, GroundHeight(wx, wz), wz);
-                    uvs[z * n + x] = new Vector2(wx / 6f, wz / 6f);
+                    int i = z * cv + x;
+                    tris[t++] = i; tris[t++] = i + cv; tris[t++] = i + 1;
+                    tris[t++] = i + 1; tris[t++] = i + cv; tris[t++] = i + cv + 1;
                 }
-            var tris = new int[(n - 1) * (n - 1) * 6]; int t = 0;
-            for (int z = 0; z < n - 1; z++)
-                for (int x = 0; x < n - 1; x++)
+            for (int cz = 0; cz < (n - 1) / chunk; cz++)
+                for (int cx = 0; cx < (n - 1) / chunk; cx++)
                 {
-                    int i = z * n + x;
-                    tris[t++] = i; tris[t++] = i + n; tris[t++] = i + 1;
-                    tris[t++] = i + 1; tris[t++] = i + n; tris[t++] = i + n + 1;
+                    for (int lz = 0; lz < cv; lz++)
+                        for (int lx = 0; lx < cv; lx++)
+                        {
+                            int gx = cx * chunk + lx, gz = cz * chunk + lz;
+                            int xl = Mathf.Max(gx - 1, 0), xr = Mathf.Min(gx + 1, n - 1), zd = Mathf.Max(gz - 1, 0), zu = Mathf.Min(gz + 1, n - 1);
+                            float dhx = (hts[gz * n + xr] - hts[gz * n + xl]) / ((xr - xl) * step);
+                            float dhz = (hts[zu * n + gx] - hts[zd * n + gx]) / ((zu - zd) * step);
+                            float wx = origin.x + gx * step, wz = origin.z + gz * step;
+                            int k = lz * cv + lx;
+                            verts[k] = new Vector3(wx, hts[gz * n + gx], wz);
+                            nrms[k] = new Vector3(-dhx, 1f, -dhz).normalized;
+                            var tg = new Vector3(1f, dhx, 0f).normalized;
+                            tans[k] = new Vector4(tg.x, tg.y, tg.z, -1f);
+                            uvs[k] = new Vector2(wx / 6f, wz / 6f);
+                        }
+                    var mesh = new Mesh { name = "TerrainChunk" + cx + "_" + cz };
+                    mesh.vertices = verts; mesh.normals = nrms; mesh.tangents = tans; mesh.uv = uvs; mesh.triangles = tris;
+                    mesh.RecalculateBounds();
+                    var go = new GameObject("TerrainChunk" + cx + "_" + cz);
+                    go.transform.SetParent(parent);
+                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    go.AddComponent<MeshRenderer>().sharedMaterial = mat;
+                    go.AddComponent<MeshCollider>().sharedMesh = mesh;
                 }
-            var mesh = new Mesh { indexFormat = IndexFormat.UInt32, name = "Surface" };
-            mesh.vertices = verts; mesh.uv = uvs; mesh.triangles = tris;
-            mesh.RecalculateNormals(); mesh.RecalculateTangents(); mesh.RecalculateBounds();
-            var go = new GameObject("Terrain");
-            go.transform.SetParent(root);
-            go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            go.AddComponent<MeshRenderer>().sharedMaterial = ProceduralMaterials.Get("regolith");
-            go.AddComponent<MeshCollider>().sharedMesh = mesh;
             // scattered boulders and debris
             var rnd = new System.Random(42);
             var rock = ProceduralMaterials.Get("rock");
@@ -313,6 +381,7 @@ namespace Breathless
             frame.SetParent(parent, false);
             frame.localPosition = pos;
             var panel = Box(frame, "Panel", Vector3.zero, size, ProceduralMaterials.Get("darkmetal"));
+            var prb = panel.AddComponent<Rigidbody>(); prb.isKinematic = true; prb.useGravity = false;   // a moving collider must be kinematic or physics rebuilds the static tree every frame
             Box(panel.transform, "Stripe", new Vector3(0, 0.3f, -0.6f), new Vector3(0.9f, 0.05f, 0.2f), ProceduralMaterials.Emissive(GameConfig.Amber, 2f), false);
             var d = frame.gameObject.AddComponent<Door>();
             d.Panel = panel.transform; d.ClosedLocal = Vector3.zero; d.OpenLocal = openOffset; d.A = a; d.B = b;

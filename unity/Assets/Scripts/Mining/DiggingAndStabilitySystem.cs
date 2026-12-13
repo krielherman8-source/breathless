@@ -37,6 +37,8 @@ namespace Breathless
         public int DugCellCount { get; private set; }
         DigCell digging; float digProgress;
         ParticleSystem dust; GameObject liquidPlane;
+        float acc;
+        bool liquidShown;
 
         public void Init()
         {
@@ -208,7 +210,14 @@ namespace Breathless
         void Update()
         {
             if (!Game.SimRunning) return;
-            float dt = Time.deltaTime;
+            acc += Time.deltaTime;                       // rock stress and seepage change over many seconds: 5 Hz is plenty
+            if (acc < GameConfig.SlowStep) return;
+            float dt = acc; acc = 0f;
+            Step(dt);
+        }
+
+        void Step(float dt)
+        {
             var em = dust.emission; em.rateOverTime = 0f;
             for (int j = 0; j < Mine.D; j++) for (int i = 0; i < Mine.W; i++)
                 {
@@ -231,7 +240,8 @@ namespace Breathless
             if (B1Open) { float f = Mathf.Min(B1, 3f * dt); B1 -= f; Brine += f; }
             if (O1Open) { float f = Mathf.Min(O1, 3f * dt); O1 -= f; Oil += f; }
             liquidPlane.transform.position = new Vector3(liquidPlane.transform.position.x, Mathf.Min(LiquidDepth, 3f), liquidPlane.transform.position.z);
-            liquidPlane.SetActive(MineLiquidTotal > 1f);
+            bool show = MineLiquidTotal > 1f;
+            if (show != liquidShown) { liquidShown = show; liquidPlane.SetActive(show); }
         }
 
         void Collapse(int ci, int cj)

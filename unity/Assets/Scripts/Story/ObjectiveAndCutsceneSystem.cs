@@ -33,6 +33,7 @@ namespace Breathless
         public string TitleCard = "";
         bool skip;
         GameObject orb;
+        float objAcc;
 
         public string ObjectiveText { get { return Objective < Steps.Length ? (Objective + 1) + "/10  " + Steps[Objective] : "Free play"; } }
 
@@ -137,7 +138,8 @@ namespace Breathless
             }
             if (s.suit <= 0f) { Die(p.Submerged ? "You drowned in the dig." : "Your suit ran out of air."); return; }
             if (Game.Atmos.FireLevel > 0f && Input.GetKey(KeyCode.E) && p.Zone == ZoneId.Bunker && Vector3.Distance(p.transform.position, Game.Atmos.FirePos) < 4f && Input.GetKeyDown(KeyCode.E)) Game.Atmos.Douse();
-            Objectives(dt);
+            objAcc += dt;                                    // objective conditions: 5 Hz
+            if (objAcc >= GameConfig.SlowStep) { Objectives(objAcc); objAcc = 0f; }
         }
 
         void Objectives(float dt)
